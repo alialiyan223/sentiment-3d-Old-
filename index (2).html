@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sentiment arena: three models in 3D</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#171233;--ink:#f1efff;--panel:#231c4acc;--line:#5a4f93}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.45 Outfit,system-ui,sans-serif}
+#scene,#scene canvas{position:fixed;inset:0;touch-action:none}
+.panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;box-sizing:border-box}
+#ask{left:16px;top:16px;width:min(330px,calc(100% - 32px))}
+#ask h1{font-size:20px;margin:0 0 8px}
+input,textarea,button{font:inherit;width:100%;box-sizing:border-box;margin-top:6px;padding:8px;border-radius:8px;border:1px solid var(--line);background:#110d28;color:var(--ink)}
+button{background:var(--ink);color:var(--bg);font-weight:600;cursor:pointer}
+#report{right:16px;bottom:16px;max-width:min(520px,calc(100% - 32px));max-height:42%;overflow:auto}
+summary{cursor:pointer;font-weight:600}
+td,th{padding:4px 8px;border-bottom:1px solid var(--line);text-align:left}
+.tag{text-align:center;pointer-events:none;text-shadow:0 1px 5px #000;white-space:pre}
+#tip{position:fixed;display:none;pointer-events:none;padding:8px 10px;max-width:230px}
+#ask{max-height:calc(100% - 32px);overflow:auto}
+.chips{display:flex;gap:6px;margin-top:6px}.chips button{font-weight:400;font-size:13px;padding:5px;background:#110d28;color:var(--ink)}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:2px solid #ffd166;outline-offset:2px}
+.row{margin-top:10px}.bar{height:8px;border-radius:4px;background:#110d28;overflow:hidden}.bar i{display:block;height:100%}
+#verdict{margin-top:12px;font-weight:600}
+@media(max-width:700px){#ask{max-height:55%}#report{left:16px;max-height:32%}}
+.chips button[aria-pressed=true]{background:#ffd166;color:#171233}
+#history button{text-align:left;font-weight:400;font-size:13px;background:#110d28;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#toggle{position:fixed;top:16px;right:16px;width:auto;margin:0;z-index:5}
+.clean #ask,.clean #report{display:none}
+#ask{width:min(300px,calc(100% - 32px))}
+@media(max-width:700px){#ask{top:auto;bottom:12px;left:12px;width:calc(100% - 24px);max-height:45%}
+#report{top:64px;bottom:auto;left:12px;right:12px;max-height:35%}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="scene"></div>
+<button id="toggle" aria-pressed="false">Hide panels</button>
+<div class="panel" id="ask">
+  <h1>Sentiment arena</h1>
+  <input id="space" aria-label="Space name" placeholder="username/space-name">
+  <input id="token" type="password" autocomplete="off" aria-label="Hugging Face read token, optional" placeholder="HF read token (optional, never saved)">
+  <textarea id="text" aria-label="Sentence" rows="3">The acting is wonderful, but the story never goes anywhere.</textarea>
+  <div class="chips">
+    <button data-s="A warm, funny film with a wonderful cast.">Praise</button>
+    <button data-s="The film runs for two hours and is set in London.">Factual</button>
+    <button data-s="Dull, predictable and far too long.">Criticism</button>
+  </div>
+  <div id="ql">Your guess (optional)</div>
+  <div class="chips" role="group" aria-labelledby="ql"><button data-g="negative">Negative</button><button data-g="neutral">Neutral</button><button data-g="positive">Positive</button></div>
+  <button id="go">Analyze sentence</button>
+  <div id="status" role="status">Click a tower to open its layers. After analyzing: low means negative, tall means positive.</div>
+  <div id="results" aria-live="polite"></div>
+  <div id="score"></div><div id="history"></div>
+  <button id="view">Reset view</button>
+</div>
+<details class="panel" id="report">
+  <summary>Comparison findings</summary>
+  <table id="metrics"><tr><td>Run train.py to create metrics.json.</td></tr></table>
+  <p>DistilBERT is a distilled, shallower BERT. ALBERT shares weights across layers, so it has few parameters but still computes every layer. RoBERTa keeps BERT’s design with a stronger training recipe.</p>
+</details>
+<div class="panel" id="tip"></div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {CSS2DRenderer,CSS2DObject} from 'three/addons/renderers/CSS2DRenderer.js';
+const $=id=>document.getElementById(id), V=THREE.Vector3;
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const scene=new THREE.Scene(); scene.fog=new THREE.Fog(0x171233,18,40);
+const cam=new THREE.PerspectiveCamera(45,1,.1,100); cam.position.set(0,7,13);
+const gl=new THREE.WebGLRenderer({antialias:true,alpha:true}); gl.setPixelRatio(Math.min(devicePixelRatio,2));
+const css=new CSS2DRenderer(); css.domElement.style.cssText='position:absolute;top:0;left:0;pointer-events:none';
+$('scene').append(gl.domElement,css.domElement);
+const orbit=new OrbitControls(cam,gl.domElement);
+orbit.target.set(0,2,0); orbit.enableDamping=true; orbit.minDistance=7; orbit.maxDistance=28;
+orbit.maxPolarAngle=1.5; orbit.autoRotate=!calm; orbit.autoRotateSpeed=.5;
+orbit.addEventListener('start',()=>orbit.autoRotate=false);
+scene.add(new THREE.HemisphereLight(0xffffff,0x332266,1.8));
+const sun=new THREE.DirectionalLight(0xffffff,1.5); sun.position.set(5,10,6); scene.add(sun);
+scene.add(new THREE.GridHelper(40,40,0x5a4f93,0x2e2660));
+const neg=new THREE.Color(0xff7a6b), pos=new THREE.Color(0x5fd3bc), grey=new THREE.Color(0x9a94c4), mid=new THREE.Color(0xffd166);
+const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:.25,metalness:.3});
+function label(text,parent,y){const el=document.createElement('div');el.className='tag';el.textContent=text;
+  const o=new CSS2DObject(el);o.position.y=y;parent.add(o);return el;}
+
+// The sentence: a crystal that feeds all three models
+const core=new THREE.Mesh(new THREE.IcosahedronGeometry(.8),mat(0xffd166));
+core.position.set(0,1.5,4); scene.add(core); label('Your sentence',core,1.3);
+
+const models=['DistilBERT','ALBERT','RoBERTa'].map((name,i)=>{
+  const g=new THREE.Group(); g.position.set((i-1)*4,0,i===1?-2.5:-1); scene.add(g);
+  const base=new THREE.Mesh(new THREE.CylinderGeometry(1.3,1.3,.2,48),mat(0x3b3274)); base.position.y=.1;
+  const tower=new THREE.Mesh(new THREE.CylinderGeometry(.7,.7,1,6),mat(grey)); 
+  const orb=new THREE.Mesh(new THREE.SphereGeometry(.45,32,16),mat(grey));
+  g.add(base,tower,orb);
+  const el=label(name,orb,1);
+  const curve=new THREE.QuadraticBezierCurve3(core.position,new V(g.position.x/2,5,1.5),new V(g.position.x,.3,g.position.z));
+  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(40)),new THREE.LineBasicMaterial({color:0x5a4f93})));
+  const dots=[0,1,2,3].map(()=>{const d=new THREE.Mesh(new THREE.SphereGeometry(.09),new THREE.MeshBasicMaterial({color:0xffd166}));d.visible=false;scene.add(d);return d;});
+  const data={name,el,base,tower,orb,curve,dots,h:.5,color:grey.clone(),info:name+': waiting for a sentence.'};
+  tower.material.visible=false;
+  const n=[6,12,12][i];
+  data.fact=name+': '+['6 layers, about 66M parameters. Distilled from BERT.',
+    '12 layers that share one set of weights, about 12M parameters.',
+    '12 separate layers, about 125M parameters.'][i];
+  data.info=data.fact; data.open=false; data.wave=-1e9;
+  data.layers=Array.from({length:n},(_,k)=>{
+    const d=new THREE.Mesh(new THREE.CylinderGeometry(.75,.75,1,6),mat(grey));
+    d.userData=data; d.material.emissive.set(0xffd166); d.material.emissiveIntensity=0;
+    d.shade=name==='ALBERT'?1:.7+.3*(k%2); g.add(d); return d;});
+  base.userData=tower.userData=orb.userData=data;
+  return data;
+});
+
+function resize(){const w=innerWidth,h=innerHeight;cam.aspect=w/h;cam.fov=w<700?75:45;
+  const open=!document.body.classList.contains('clean');
+  cam.setViewOffset(w,h,open&&w>=700?-158:0,open&&w<700?h*.22:0,w,h);gl.setSize(w,h);css.setSize(w,h);}
+addEventListener('resize',resize);resize();
+$('toggle').onclick=()=>{const c=document.body.classList.toggle('clean');
+  $('toggle').textContent=c?'Show panels':'Hide panels';$('toggle').setAttribute('aria-pressed',c);resize();};
+
+const ray=new THREE.Raycaster(), mouse=new THREE.Vector2(); let hover=null;
+const point=e=>{
+  mouse.set(e.clientX/innerWidth*2-1,-e.clientY/innerHeight*2+1); ray.setFromCamera(mouse,cam);
+  const hit=ray.intersectObjects(models.flatMap(m=>[m.base,m.tower,m.orb,...m.layers]),false)[0];
+  hover=hit?hit.object.userData:null;
+  const t=$('tip'); t.style.display=hover?'block':'none';
+  if(hover){t.textContent=hover.info;t.style.left=Math.min(e.clientX+14,innerWidth-250)+'px';t.style.top=e.clientY+14+'px';}
+};
+gl.domElement.addEventListener('pointermove',point);
+gl.domElement.addEventListener('pointerdown',point);
+
+let busy=false;
+try{$('space').value=localStorage.getItem('space')||'';}catch(e){}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{$('text').value=b.dataset.s;$('text').focus();});
+$('view').onclick=()=>{goal={at:new V(0,2,0),from:new V(0,7,13)};};
+$('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!busy)$('go').click();}});
+function show(out){
+    for(const m of models){
+      const r=out[m.name];
+      m.h=.5+r.score*4; m.color.copy(r.label==='positive'?pos:r.label==='negative'?neg:mid);
+      m.el.textContent=`${m.name}\n${r.label}, ${(r.confidence*100).toFixed(1)}% confident`;
+      m.info=`${m.fact} Measured: ${r.params_m.toFixed(1)}M parameters, ${r.ms.toFixed(0)} ms for this sentence.`;
+      m.base.scale.x=m.base.scale.z=Math.sqrt(r.params_m/70);
+    }
+    const colors={positive:'#5fd3bc',neutral:'#ffd166',negative:'#ff7a6b'};
+    $('results').innerHTML=models.map(m=>{const r=out[m.name];
+      return `<div class="row">${m.name}: ${r.label}, ${(r.confidence*100).toFixed(1)}% confident, ${r.ms.toFixed(0)} ms<div class="bar"><i style="width:${r.confidence*100}%;background:${colors[r.label]}"></i></div></div>`;}).join('')+'<div id="verdict"></div>';
+    const found=new Set(models.map(m=>out[m.name].label));
+    $('verdict').textContent=found.size===1?`All three models say ${[...found][0]}.`:'The models disagree on this sentence.';
+    }
+
+let guess=null, rounds=0; const hits={You:0};
+const guessButtons=document.querySelectorAll('[data-g]');
+function setGuess(g){guess=g;guessButtons.forEach(b=>b.setAttribute('aria-pressed',b.dataset.g===g));}
+guessButtons.forEach(b=>b.onclick=()=>setGuess(b.dataset.g===guess?null:b.dataset.g));
+function record(text,out){
+  if(guess){
+    rounds++;
+    for(const m of models)hits[m.name]=(hits[m.name]||0)+(out[m.name].label===guess?1:0);
+    $('score').textContent=`Matches with your guess after ${rounds}: `+models.map(m=>`${m.name} ${hits[m.name]}`).join(', ');
+    setGuess(null);
+  }
+  const b=document.createElement('button');b.textContent=text;b.title='Show this result again';
+  b.onclick=()=>{if(busy)return;$('text').value=text;show(out);$('status').textContent='Showing an earlier result.';};
+  $('history').prepend(b);
+  while($('history').children.length>5)$('history').lastChild.remove();
+}
+
+// click a tower to fly to it
+let goal=null, down=[0,0];
+gl.domElement.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY];goal=null;});
+gl.domElement.addEventListener('pointerup',e=>{
+  if(Math.hypot(e.clientX-down[0],e.clientY-down[1])>6)return;
+  point(e); if(!hover)return;
+  hover.open=!hover.open; hover.wave=performance.now();
+  const p=hover.orb.parent.position;
+  goal={at:new V(p.x,2,p.z),from:new V(p.x,4,p.z+8)};orbit.autoRotate=false;
+  $('status').textContent=hover.info;
+});
+$('go').onclick=async()=>{
+  const space=$('space').value.trim(), text=$('text').value.trim();
+  if(!space||!text){$('status').textContent='Enter your Space name and a sentence.';return;}
+  busy=true;$('go').disabled=true;$('results').textContent='';
+  for(const m of models){m.h=.5;m.color.copy(grey);m.el.textContent=m.name;m.info=m.name+': analyzing.';}
+  $('status').textContent='Analyzing. A sleeping Space can take a minute to wake.';
+  try{
+    const {Client}=await import('https://cdn.jsdelivr.net/npm/@gradio/client@2.9.0/dist/index.min.js');
+    const tk=$('token').value.trim();
+    const app=await Client.connect(space,tk?{token:tk}:{});
+    const out=(await app.predict('/predict',{text})).data[0];
+    show(out);record(text,out);
+    try{localStorage.setItem('space',space);}catch(e){}
+    $('status').textContent='Done. Click a tower to zoom in.';
+  }catch(e){
+    for(const m of models)m.info=m.name+': no result.';
+    $('status').textContent='Request failed: '+(e.message||'check the Space name and that it is running.');
+  }
+  busy=false;$('go').disabled=false;
+};
+
+gl.setAnimationLoop(t=>{
+  core.rotation.y+=busy?.06:calm?0:.008;
+  for(const m of models){
+    const h=m.tower.scale.y+(m.h*(m.open?1.7:1)-m.tower.scale.y)*.06;
+    m.tower.scale.y=h; m.tower.position.y=.2+h/2; m.orb.position.y=h+.75;
+    m.tower.material.color.lerp(m.color,.06); m.orb.material.color.copy(m.tower.material.color);
+    m.orb.scale.setScalar(hover===m?1.25:1);
+    const step=h/m.layers.length, lit=Math.floor((t-m.wave)/140);
+    m.layers.forEach((d,k)=>{d.position.y=.2+step*(k+.5);d.scale.y=step*(m.open?.45:.8);
+      d.material.color.copy(m.tower.material.color).multiplyScalar(d.shade);
+      d.material.emissiveIntensity=k===lit?.9:0;});
+    m.dots.forEach((d,k)=>{d.visible=busy;d.position.copy(m.curve.getPoint((t/1200+k/4)%1));});
+  }
+  if(goal){cam.position.lerp(goal.from,.08);orbit.target.lerp(goal.at,.08);if(cam.position.distanceTo(goal.from)<.05)goal=null;}
+  orbit.update();gl.render(scene,cam);css.render(scene,cam);
+});
+fetch('metrics.json').then(r=>r.ok?r.json():Promise.reject()).then(d=>{
+  $('metrics').innerHTML='<tr><th>Model<th>Accuracy<th>F1<th>CPU ms<th>Size MB</tr>'+
+    Object.entries(d).map(([n,v])=>`<tr><td>${n}<td>${(v.accuracy*100).toFixed(2)}%<td>${v.f1.toFixed(4)}<td>${v.ms.toFixed(1)}<td>${v.size_mb.toFixed(0)}</tr>`).join('');
+}).catch(()=>{});
+</script>
+</body></html>
